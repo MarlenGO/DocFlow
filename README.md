@@ -20,4 +20,5 @@ Android-приложение для документов: открывает PDF
 - [Chart.js](https://github.com/chartjs/Chart.js), MIT
 - [fast-formula-parser](https://github.com/LesterLyu/fast-formula-parser), MIT
 - [ML Kit Document Scanner](https://developers.google.com/ml-kit/vision/doc-scanner), условия Google
+- [PdfBox-Android](https://github.com/TomRoush/PdfBox-Android), Apache-2.0
 - Шрифты Onest, Carlito, Tinos и Arimo с Google Fonts

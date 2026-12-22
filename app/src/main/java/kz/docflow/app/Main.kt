@@ -58,22 +58,27 @@ private class Tool(val icon: ImageVector, val name: String, val about: String, v
 
 private val scan = Tool(Ic.scan, "Скан", "Снять документ камерой", true)
 private val pdf = Tool(Ic.file, "PDF", "Все файлы PDF на телефоне", true)
-private val photo = Tool(Ic.image, "Фото в PDF", "Собрать снимки в один файл")
+private val photo = Tool(Ic.image, "Фото в PDF", "Собрать снимки в один файл", true)
 private val open = Tool(Ic.folder, "Открыть", "Выбрать файл в памяти или в облаке", true)
-private val id = Tool(Ic.id, "ID-карта", "Две стороны на одном листе")
+private val id = Tool(Ic.id, "ID-карта", "Две стороны на одном листе", true)
 private val text = Tool(Ic.text, "Извлечь текст", "Распознать текст на снимке")
 private val sign = Tool(Ic.sign, "Подписать", "Поставить подпись в PDF")
-private val merge = Tool(Ic.merge, "Объединить PDF", "Сложить несколько файлов в один")
+private val merge = Tool(Ic.merge, "Объединить PDF", "Сложить несколько файлов в один", true)
 private val all = Tool(Ic.apps, "Все", "", true)
 
 fun hasFiles(c: Context) = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
     else c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
+fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, onCard: () -> Unit, onPhotos: () -> Unit, onMerge: (List<Doc>) -> Unit, onRename: (Doc, String) -> Boolean, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
+    var from by rememberSaveable { mutableStateOf<From?>(null) }
+    var oldFirst by rememberSaveable { mutableStateOf(false) }
+    var merging by rememberSaveable { mutableStateOf(false) }
+    var picked by remember { mutableStateOf(emptyList<Doc>()) }
+    var naming by remember { mutableStateOf<Doc?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var allowed by remember { mutableStateOf(hasFiles(ctx)) }
     var phone by remember { mutableStateOf<List<Doc>?>(null) }
@@ -91,14 +96,20 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
         when (t) {
             open -> onPick()
             scan -> onScan()
-            pdf -> { filter = Kind.PDF; tab = 1 }
+            id -> onCard()
+            photo -> onPhotos()
+            merge -> { picked = emptyList(); merging = true }
+            pdf -> { filter = Kind.PDF; from = null; tab = 1 }
             all -> tab = 2
             else -> say("«${t.name}» появится в следующих версиях")
         }
     }
-    BackHandler(tab != 0 || query.isNotEmpty()) { if (query.isNotEmpty()) query = "" else tab = 0 }
+    BackHandler(tab != 0 && !merging || query.isNotEmpty()) { if (query.isNotEmpty()) query = "" else tab = 0 }
+    BackHandler(merging) { merging = false }
 
     val cs = MaterialTheme.colorScheme
+    if (merging) return MergeScreen(phone, allowed, docs, picked, { d -> picked = if (d in picked) picked - d else picked + d }, grant, { merging = false }) { merging = false; onMerge(picked) }
+    naming?.let { d -> RenameDialog(d, { naming = null }) { n -> if (onRename(d, n)) { naming = null; tick++ } } }
     Scaffold(
         containerColor = cs.background,
         snackbarHost = { SnackbarHost(snack) },
@@ -106,7 +117,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
             Row(Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
                 listOf(Ic.home to "Главная", Ic.folder to "Файлы", Ic.apps to "Инструменты", Ic.settings to "Настройки").forEachIndexed { i, (icon, name) ->
                     val c = if (tab == i) cs.primary else cs.onSurfaceVariant
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { tab = i; if (i == 1) filter = null }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { tab = i; if (i == 1) { filter = null; from = null } }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(icon, null, tint = c); Text(name, color = c, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -125,7 +136,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
             when {
                 query.isNotBlank() && tab < 2 -> Sheet {
                     if (found.isEmpty()) Empty("Ничего не нашлось", if (allowed) "Проверьте название файла." else "Поиск идёт только по недавним. Разрешите доступ к файлам, чтобы искать по всему телефону.", if (allowed) null else "Разрешить доступ", grant)
-                    else Files(found, docs, onOpen, null)
+                    else Files(found, docs, onOpen, null, { naming = it })
                 }
                 tab == 0 -> {
                     val grid = listOf(scan, pdf, photo, open, id, text, sign, all)
@@ -134,26 +145,31 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                     Sheet {
                         Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Недавние", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                            TextButton({ filter = null; tab = 1 }) { Text("Все файлы", fontSize = 15.sp) }
+                            TextButton({ filter = null; from = null; tab = 1 }) { Text("Все файлы", fontSize = 15.sp) }
                         }
                         if (recents.isEmpty()) Empty("Здесь будут ваши документы", "Откройте файл, и он появится в этом списке.", "Открыть файл", onPick)
-                        else Files(recents, docs, onOpen, onForget)
+                        else Files(recents, docs, onOpen, onForget, { naming = it })
                     }
                 }
                 tab == 1 -> Sheet {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(16.dp, 14.dp, 16.dp, 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        (listOf<Kind?>(null) + Kind.entries).forEach { k ->
-                            val on = filter == k
-                            Text(k?.title ?: "Все", Modifier.clip(CircleShape).background(if (on) cs.primary else cs.surfaceVariant).clickable { filter = k }.padding(16.dp, 11.dp),
-                                color = if (on) cs.onPrimary else cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                        Chip("Все", filter == null && from == null) { filter = null; from = null }
+                        From.entries.forEach { f -> Chip(f.title, from == f) { from = if (from == f) null else f } }
+                        Kind.entries.forEach { k -> Chip(k.title, filter == k) { filter = if (filter == k) null else k } }
                     }
-                    val list = phone?.filter { filter == null || it.kind == filter }
+                    val list = remember(phone, filter, from, oldFirst) {
+                        phone?.filter { (filter == null || it.kind == filter) && (from == null || it.from == from) }?.let { l -> if (oldFirst) l.sortedBy { it.time } else l.sortedByDescending { it.time } }
+                    }
+                    if (allowed && !list.isNullOrEmpty()) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Файлов: ${list.size}", Modifier.weight(1f), fontSize = 14.sp, color = cs.onSurfaceVariant)
+                        TextButton({ oldFirst = !oldFirst }) { Icon(Ic.sort, null, Modifier.size(20.dp)); Text(if (oldFirst) "Сначала старые" else "Сначала новые", Modifier.padding(start = 8.dp), fontSize = 15.sp) }
+                    }
                     when {
                         !allowed -> Empty("Показать документы на телефоне", "Разрешите доступ к файлам, и DocFlow соберёт здесь все PDF, Word, Excel и PowerPoint. Файлы остаются на телефоне.", "Разрешить доступ", grant)
                         list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                        list.isEmpty() && from == From.TELEGRAM -> Empty("Файлов из Telegram пока нет", "Telegram хранит документы в закрытой папке. Откройте файл в Telegram через DocFlow или сохраните его там в загрузки, и он появится здесь.", null) {}
                         list.isEmpty() -> Empty("Таких файлов нет", "Можно выбрать документ в другой папке или в облаке.", "Открыть файл", onPick)
-                        else -> Files(list, docs, onOpen, null)
+                        else -> key(filter, from, oldFirst) { Files(list, docs, onOpen, null, { naming = it }) }
                     }
                 }
                 tab == 2 -> {
@@ -175,6 +191,46 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                     Sheet { Settings(look, Updates.current(ctx), onCheck) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Chip(name: String, on: Boolean, go: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Text(name, Modifier.clip(CircleShape).background(if (on) cs.primary else cs.surfaceVariant).selectable(on, onClick = go).padding(16.dp, 11.dp), color = if (on) cs.onPrimary else cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun RenameDialog(d: Doc, close: () -> Unit, go: (String) -> Unit) {
+    var t by remember(d) { mutableStateOf(d.name.substringBeforeLast('.')) }
+    AlertDialog(close, { TextButton({ go(t) }, enabled = t.isNotBlank()) { Text("Переименовать") } }, dismissButton = { TextButton(close) { Text("Отмена") } },
+        title = { Text("Новое имя") }, text = { OutlinedTextField(t, { t = it }, singleLine = true, suffix = { Text("." + d.kind.ext) }) })
+}
+
+/** Порядок страниц в новом файле равен порядку нажатий. */
+@Composable
+private fun MergeScreen(phone: List<Doc>?, allowed: Boolean, docs: Docs, picked: List<Doc>, tap: (Doc) -> Unit, grant: () -> Unit, close: () -> Unit, go: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(cs.background).safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(close) { Icon(Ic.close, "Закрыть", tint = cs.onBackground) }
+            Column(Modifier.weight(1f).padding(start = 6.dp)) {
+                Text("Объединить PDF", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
+                Text("Нажимайте на файлы в нужном порядке", fontSize = 14.sp, color = cs.onSurfaceVariant)
+            }
+        }
+        Surface(Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), cs.surface) { Column {
+            val list = phone?.filter { it.kind == Kind.PDF }
+            when {
+                !allowed -> Empty("Показать PDF на телефоне", "Разрешите доступ к файлам, чтобы выбрать, что объединить.", "Разрешить доступ", grant)
+                list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                list.isEmpty() -> Empty("На телефоне нет PDF", "Сначала отсканируйте или сохраните файлы.", null) {}
+                else -> Files(list, docs, tap, null, null, picked)
+            }
+        } }
+        if (allowed) Box(Modifier.fillMaxWidth().background(cs.surface).padding(16.dp, 10.dp)) {
+            Button(go, Modifier.fillMaxWidth().height(52.dp), enabled = picked.size > 1) { Text(if (picked.size > 1) "Объединить файлы: ${picked.size}" else "Выберите хотя бы два файла", fontSize = 16.sp) }
         }
     }
 }
@@ -263,18 +319,28 @@ private fun Empty(title: String, about: String, action: String?, go: () -> Unit)
 }
 
 @Composable
-private fun Files(list: List<Doc>, docs: Docs, onOpen: (Doc) -> Unit, onForget: ((Doc) -> Unit)?) = LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+private fun Files(list: List<Doc>, docs: Docs, onOpen: (Doc) -> Unit, onForget: ((Doc) -> Unit)?, onRename: ((Doc) -> Unit)?, picked: List<Doc>? = null) = LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
     items(list, key = { it.uri }) { d ->
         var menu by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().clickable { onOpen(d) }.padding(start = 20.dp, top = 7.dp, bottom = 7.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Preview(d); Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(d.name.substringBeforeLast('.'), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${d.kind.title}, ${whenText(d.time)}", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(listOfNotNull(d.kind.title, d.from?.title, whenText(d.time)).joinToString(", "), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (onForget != null) Box {
+            val can = onRename != null && docs.canRename(d)
+            if (onForget != null || can) Box {
                 IconButton({ menu = true }) { Icon(Ic.more, "Действия с файлом ${d.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-                DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Убрать из недавних") }, { menu = false; onForget(d) }) }
+                DropdownMenu(menu, { menu = false }) {
+                    if (can) DropdownMenuItem({ Text("Переименовать") }, { menu = false; onRename?.invoke(d) })
+                    if (onForget != null) DropdownMenuItem({ Text("Убрать из недавних") }, { menu = false; onForget(d) })
+                }
+            }
+            if (picked != null) {
+                val i = picked.indexOf(d); val cs = MaterialTheme.colorScheme
+                Box(Modifier.padding(end = 14.dp).size(30.dp).clip(CircleShape).background(if (i < 0) Color.Transparent else cs.primary).border(2.dp, if (i < 0) cs.onSurfaceVariant else cs.primary, CircleShape), Alignment.Center) {
+                    if (i >= 0) Text("${i + 1}", color = cs.onPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

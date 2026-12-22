@@ -97,5 +97,6 @@ object Ic {
     val undo = icon("M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-4")
     val redo = icon("M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h4")
     val check = icon("M5 13l5 5L19 7")
+    val sort = icon("M7 5v14M4 16l3 3 3-3M13 7h7M13 12h5M13 17h3")
     val merge = icon("M5 4h9v11H5zM10 15v5h9V9h-5")
 }

@@ -7,19 +7,29 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -52,7 +62,8 @@ class MainActivity : ComponentActivity() {
                 var recents by remember { mutableStateOf(docs.recents()) }
                 val snack = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
-                fun open(d: Doc) { docs.remember(d); recents = docs.recents(); opened = d }
+                var resumed by remember { mutableStateOf(false) }
+                fun open(d: Doc) { docs.remember(d); recents = docs.recents(); resumed = false; opened = d }
                 fun say(t: String) { scope.launch { snack.currentSnackbarData?.dismiss(); snack.showSnackbar(t) } }
 
                 val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -63,21 +74,33 @@ class MainActivity : ComponentActivity() {
                         docs.describe(uri)?.let(::open) ?: say(UNSUPPORTED)
                     }
                 }
+                var busy by remember { mutableStateOf<String?>(null) }
+                fun make(what: String, wait: String, fill: (File) -> Unit) { scope.launch {
+                    busy = wait
+                    val r = withContext(Dispatchers.IO) { runCatching { docs.create(what + " " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date()), Kind.PDF, fill) } }
+                    busy = null
+                    r.onSuccess(::open).onFailure { say(if (it is InvalidPasswordException) "Один из файлов защищён паролем, его нельзя объединить" else "Не получилось собрать PDF. Проверьте, что файлы открываются и на телефоне есть место.") }
+                } }
+                fun card(uris: List<Uri>) = make("ID-карта", "Собираем лист") { f -> Make.write(f, listOf(Make.card(uris.map { Make.photo(this, it) }))) }
+                fun result(r: ActivityResult) = GmsDocumentScanningResult.fromActivityResultIntent(r.data)
                 val scanned = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
-                    val uri = GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pdf?.uri
-                    if (uri != null) scope.launch {
-                        val name = "Скан " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date())
-                        withContext(Dispatchers.IO) { runCatching { docs.create(name, Kind.PDF) { f -> contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } } } }
-                            .onSuccess(::open).onFailure { say("Не удалось сохранить скан. Проверьте, есть ли место на телефоне.") }
-                    }
+                    result(r)?.pdf?.uri?.let { uri -> make("Скан", "Сохраняем скан") { f -> contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } } }
                 }
-                fun scan() {
-                    val o = GmsDocumentScannerOptions.Builder().setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-                        .setGalleryImportAllowed(true).setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF).build()
-                    GmsDocumentScanning.getClient(o).getStartScanIntent(this@MainActivity)
-                        .addOnSuccessListener { scanned.launch(IntentSenderRequest.Builder(it).build()) }
+                val carded = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+                    result(r)?.pages?.map { it.imageUri }?.takeIf { it.isNotEmpty() }?.let(::card)
+                }
+                val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { l ->
+                    if (l.isNotEmpty()) make("Фото", "Собираем PDF") { f -> Make.write(f, Make.photos(l.map { Make.photo(this, it) })) }
+                }
+                fun scan(id: Boolean) {
+                    val o = GmsDocumentScannerOptions.Builder().setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).setGalleryImportAllowed(true)
+                        .setResultFormats(if (id) GmsDocumentScannerOptions.RESULT_FORMAT_JPEG else GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+                    if (id) o.setPageLimit(2)
+                    GmsDocumentScanning.getClient(o.build()).getStartScanIntent(this@MainActivity)
+                        .addOnSuccessListener { (if (id) carded else scanned).launch(IntentSenderRequest.Builder(it).build()) }
                         .addOnFailureListener { say("Сканер не запустился. Проверьте интернет: при первом запуске он скачивается через сервисы Google.") }
                 }
+                var draft by remember { mutableStateOf(docs.draft()) }
                 LaunchedEffect(Unit) {
                     for (uri in incoming) {
                         val d = withContext(Dispatchers.IO) { runCatching { docs.describe(uri)?.let(docs::keep) } }
@@ -107,11 +130,16 @@ class MainActivity : ComponentActivity() {
 
                 val cur = opened
                 if (cur != null) {
-                    key(cur.uri) { Viewer(cur, docs, { docs.remember(it); recents = docs.recents() }) { opened = null } }
+                    key(cur.uri) { Viewer(cur, docs, resumed, { docs.remember(it); recents = docs.recents() }) { opened = null; draft = docs.draft() } }
                 } else {
                     Main(docs, recents, snack, ::open, { docs.forget(it); recents = docs.recents() },
-                        { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, ::scan, ::say, look, update, ::upgrade) { look(true) }
+                        { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, { scan(false) }, { scan(true) }, { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        { l -> make("Объединённый", "Объединяем файлы") { f -> Make.merge(this, l, f) } }, { d, n -> (docs.rename(d, n) != null).also { recents = docs.recents(); if (!it) say("Не удалось переименовать. Возможно, такое имя уже занято.") } }, ::say, look, update, ::upgrade) { look(true) }
+                    draft?.let { d -> AlertDialog({ }, { TextButton({ draft = null; open(d); resumed = true }) { Text("Продолжить") } },
+                        dismissButton = { TextButton({ docs.dropDraft(d); draft = docs.draft() }) { Text("Удалить изменения") } },
+                        title = { Text("Есть несохранённая правка") }, text = { Text("Приложение закрылось раньше, чем вы сохранили «${d.name}».") }) }
                 }
+                busy?.let { t -> Dialog({ }) { Surface(shape = RoundedCornerShape(24.dp)) { Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(); Text(t, Modifier.padding(start = 20.dp)) } } } }
             }
         }
     }

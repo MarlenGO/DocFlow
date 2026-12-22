@@ -10,11 +10,12 @@ const changed = () => { if (window.DocFlow) DocFlow.changed(); };
 const DF = {
   edit: on => { document.body.classList.toggle('editing', on); editor.edit(on); if (!on) document.activeElement?.blur(); },
   undo: () => editor.undo(), redo: () => editor.redo(),
-  async save() {
+  draft: () => DF.save("draft"),
+  async save(to = "save") {
     try {
       const u = await editor.bytes(); let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
-      DocFlow.save(btoa(s));
-    } catch (e) { console.error(e); DocFlow.failed(); }
+      DocFlow[to](btoa(s));
+    } catch (e) { console.error(e); if (to === "save") DocFlow.failed(); }
   }
 };
 

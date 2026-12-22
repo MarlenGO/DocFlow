@@ -41,6 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -59,20 +61,28 @@ private class Editing {
     var dirty by mutableStateOf(false)
     var saving by mutableStateOf(false)
     fun js(s: String) { web?.evaluateJavascript(s, null) }
+    var stopped: () -> Unit = {}
     fun start() { on = true; js("DF.edit(true)") }
-    fun stop() { on = false; dirty = false; js("DF.edit(false)") }
+    fun stop() { on = false; dirty = false; js("DF.edit(false)"); stopped() }
     fun save() { if (!saving) { saving = true; js("DF.save()") } }
-    fun drop() { on = false; dirty = false; can = false; web?.reload() }
+    fun drop() { on = false; dirty = false; can = false; stopped() }
 }
 
 @Composable
-fun Viewer(d: Doc, docs: Docs, onSaved: (Doc) -> Unit, close: () -> Unit) {
-    val file by produceState<Result<File>?>(null, d.uri) { value = withContext(Dispatchers.IO) { runCatching { docs.local(d) } } }
+fun Viewer(d: Doc, docs: Docs, draft: Boolean, onSaved: (Doc) -> Unit, close: () -> Unit) {
+    val file by produceState<Result<File>?>(null, d.uri) { value = withContext(Dispatchers.IO) { runCatching { docs.local(d, draft) } } }
     var note by remember { mutableStateOf(d.kind.title) }
     var target by remember { mutableStateOf(d) }
     var ask by remember { mutableStateOf(false) }
     val ed = remember { Editing() }
     val scope = rememberCoroutineScope()
+    var restore by remember { mutableStateOf(draft) }
+    ed.stopped = { restore = false; docs.dropDraft(d); docs.dropDraft(target) }
+    // Черновик открываем сразу в правке: изменения в нём ещё не сохранены.
+    LaunchedEffect(ed.can) { if (ed.can && restore) { restore = false; ed.start(); ed.dirty = true } }
+    // Телефон может закрыть приложение в фоне, поэтому при сворачивании откладываем черновик.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (ed.dirty && !ed.saving) ed.js("DF.draft()") }
+    fun discard() { ed.drop(); scope.launch { withContext(Dispatchers.IO) { runCatching { docs.local(target) } }; ed.web?.reload() } }
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     fun say(t: String) = Toast.makeText(ctx, t, Toast.LENGTH_LONG).show()
@@ -90,7 +100,7 @@ fun Viewer(d: Doc, docs: Docs, onSaved: (Doc) -> Unit, close: () -> Unit) {
     } }
     BackHandler { back() }
     if (ask) AlertDialog({ ask = false }, { TextButton({ ask = false; ed.save() }) { Text("Сохранить") } },
-        dismissButton = { TextButton({ ask = false; ed.drop() }) { Text("Не сохранять") } }, title = { Text("Сохранить изменения?") })
+        dismissButton = { TextButton({ ask = false; discard() }) { Text("Не сохранять") } }, title = { Text("Сохранить изменения?") })
     Column(Modifier.fillMaxSize().background(cs.surface).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(::back) { Icon(if (ed.on) Ic.close else Ic.back, if (ed.on) "Закончить правку" else "Назад", tint = cs.onSurface) }
@@ -113,7 +123,7 @@ fun Viewer(d: Doc, docs: Docs, onSaved: (Doc) -> Unit, close: () -> Unit) {
                 r == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 r.isFailure -> Problem("Файл не найден. Возможно, его удалили или перенесли.")
                 d.kind == Kind.PDF -> Pdf(r.getOrThrow()) { note = it }
-                else -> Office(r.getOrThrow(), d.kind, ed, ::saved, ::say)
+                else -> Office(r.getOrThrow(), d.kind, ed, ::saved, { b -> docs.keepDraft(target, b) }, ::say)
             }
         }
     }
@@ -123,11 +133,12 @@ fun Viewer(d: Doc, docs: Docs, onSaved: (Doc) -> Unit, close: () -> Unit) {
 private fun BoxScope.Problem(t: String) = Text(t, Modifier.align(Alignment.Center).padding(32.dp), color = Color(0xFF1B1A3A), fontSize = 17.sp, textAlign = TextAlign.Center)
 
 /** Вызывается из потока просмотра, поэтому всё переносим в главный. */
-private class Bridge(private val f: File, private val v: WebView, private val ed: Editing, private val saved: (ByteArray) -> Unit, private val say: (String) -> Unit) {
+private class Bridge(private val f: File, private val v: WebView, private val ed: Editing, private val saved: (ByteArray) -> Unit, private val draft: (ByteArray) -> Unit, private val say: (String) -> Unit) {
     @JavascriptInterface fun ready(can: Boolean) { v.post { ed.can = can } }
     @JavascriptInterface fun changed() { v.post { if (ed.on) ed.dirty = true } }
     @JavascriptInterface fun note(t: String) { v.post { say(t) } }
     @JavascriptInterface fun failed() { v.post { ed.saving = false; say("Не удалось сохранить изменения.") } }
+    @JavascriptInterface fun draft(b: String) { if (ed.dirty) runCatching { draft(Base64.decode(b, Base64.DEFAULT)) } }
     @JavascriptInterface fun save(b: String) { val x = Base64.decode(b, Base64.DEFAULT); v.post { if (ed.saving) saved(x) } }
     @JavascriptInterface fun read(): String = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
 }
@@ -135,7 +146,7 @@ private class Bridge(private val f: File, private val v: WebView, private val ed
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Suppress("DEPRECATION")
 @Composable
-private fun Office(f: File, k: Kind, ed: Editing, saved: (ByteArray) -> Unit, say: (String) -> Unit) = AndroidView(modifier = Modifier.fillMaxSize(), onRelease = { ed.web = null; it.destroy() }, factory = { c ->
+private fun Office(f: File, k: Kind, ed: Editing, saved: (ByteArray) -> Unit, draft: (ByteArray) -> Unit, say: (String) -> Unit) = AndroidView(modifier = Modifier.fillMaxSize(), onRelease = { ed.web = null; it.destroy() }, factory = { c ->
     WebView(c).apply {
         settings.apply {
             javaScriptEnabled = true
@@ -152,7 +163,7 @@ private fun Office(f: File, k: Kind, ed: Editing, saved: (ByteArray) -> Unit, sa
         }
         setBackgroundColor(0xFFD6D7DE.toInt())
         ed.web = this
-        addJavascriptInterface(Bridge(f, this, ed, saved, say), "DocFlow")
+        addJavascriptInterface(Bridge(f, this, ed, saved, draft, say), "DocFlow")
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 // Ссылка из документа открывается в браузере, а не внутри просмотра.

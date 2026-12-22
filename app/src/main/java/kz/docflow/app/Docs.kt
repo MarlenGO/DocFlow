@@ -28,7 +28,17 @@ enum class Kind(val title: String, val ext: String, val mime: String) {
     }
 }
 
-data class Doc(val name: String, val uri: String, val kind: Kind, val time: Long)
+/** Откуда пришёл файл. Папки: где приложение хранит документы. */
+enum class From(val title: String, val mark: String, val word: String) { WHATSAPP("WhatsApp", "w", "whatsapp"), TELEGRAM("Telegram", "t", "telegram") }
+
+data class Doc(val name: String, val uri: String, val kind: Kind, val time: Long) {
+    val from: From? by lazy {
+        val s = Uri.decode(uri).replace('\\', '/'); val dir = s.substringBeforeLast('/').lowercase(); val file = s.substringAfterLast('/')
+        From.entries.find { dir.contains(it.word) } ?: From.entries.find { dir.endsWith("/inbox") && Regex("\\d+${it.mark}_.*").matches(file) }
+    }
+    /** Файл из папки самого мессенджера: его не меняем, иначе испортится файл в чате. */
+    val foreign get() = Uri.decode(uri).replace('\\', '/').contains("/Android/")
+}
 
 /** Недавние файлы и доступ к содержимому. Всё хранится только на телефоне. */
 class Docs(private val ctx: Context) {
@@ -71,7 +81,7 @@ class Docs(private val ctx: Context) {
     fun keep(d: Doc): Doc {
         onDisk(d)?.let { return d.copy(uri = Uri.fromFile(it).toString()) }
         inbox.mkdirs()
-        val f = File(inbox, "${System.currentTimeMillis()}_${safe(d.name)}")
+        val f = File(inbox, "${System.currentTimeMillis()}${From.entries.find { Uri.parse(d.uri).authority.orEmpty().contains(it.word) }?.mark.orEmpty()}_${safe(d.name)}")
         copy(Uri.parse(d.uri), f)
         // Тот же файл открыли ещё раз: вторая копия не нужна.
         val same = inbox.listFiles().orEmpty().find { it != f && it.name.substringAfter('_') == safe(d.name) && it.length() == f.length() && it.readBytes().contentEquals(f.readBytes()) }
@@ -98,8 +108,12 @@ class Docs(private val ctx: Context) {
         require(b.size > 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte())
         val uri = Uri.parse(d.uri)
         return runCatching {
-            if (uri.scheme == "file") { val f = File(uri.path!!); replace(f, b); d to if (f.parentFile == inbox) Saved.INBOX else Saved.SAME }
-            else { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(b) }; d to Saved.SAME }
+            if (d.foreign) {
+                inbox.mkdirs(); val f = File(inbox, "${System.currentTimeMillis()}${d.from?.mark.orEmpty()}_${safe(d.name)}"); f.writeBytes(b)
+                d.copy(uri = Uri.fromFile(f).toString()) to Saved.INBOX
+            } else if (uri.scheme == "file") { val f = File(uri.path!!); replace(f, b); d to if (f.parentFile == inbox) Saved.INBOX else Saved.SAME }
+            else {
+                ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(b) }; d to Saved.SAME }
         }.getOrElse { create(d.name.substringBeforeLast('.') + " (изменён)", d.kind) { o -> o.writeBytes(b) } to Saved.COPY }
     }
 
@@ -110,6 +124,33 @@ class Docs(private val ctx: Context) {
         if (runCatching { t.writeBytes(b); t.renameTo(f) }.getOrDefault(false)) return
         t.delete(); f.writeBytes(b)
     }
+
+    fun canRename(d: Doc) = !d.foreign && Uri.parse(d.uri).scheme == "file"
+
+    /** Переименовать файл на диске. Возвращает null, если имя занято или файл закрыт. */
+    fun rename(d: Doc, name: String): Doc? {
+        val f = File(Uri.parse(d.uri).path!!); val n = safe(name.trim()).trimStart('.') + "." + d.kind.ext
+        val mine = f.parentFile == inbox
+        val to = File(f.parentFile, if (mine) f.name.substringBefore('_') + "_" + n else n)
+        if (to.exists() && !to.name.equals(f.name, true) || !f.renameTo(to)) return null
+        if (!mine) MediaScannerConnection.scanFile(ctx, arrayOf(f.path, to.path), null, null)
+        val new = d.copy(name = n, uri = Uri.fromFile(to).toString())
+        save(recents().map { if (it.uri == d.uri) it.copy(name = n, uri = new.uri) else it })
+        return new
+    }
+
+    /* Черновики: несохранённая правка, которая переживёт закрытие приложения системой. */
+    private val drafts = File(ctx.filesDir, "drafts")
+    private fun slot(d: Doc) = d.uri.hashCode().toUInt().toString(16)
+    @Synchronized fun keepDraft(d: Doc, b: ByteArray) {
+        drafts.mkdirs(); File(drafts, slot(d) + ".bin").writeBytes(b)
+        File(drafts, slot(d) + ".json").writeText(JSONObject().put("name", d.name).put("uri", d.uri).put("kind", d.kind.name).put("time", System.currentTimeMillis()).toString())
+    }
+    @Synchronized fun dropDraft(d: Doc) { for (x in listOf("json", "bin")) File(drafts, slot(d) + "." + x).delete() }
+    @Synchronized fun draft(): Doc? = drafts.listFiles { f -> f.extension == "json" }.orEmpty().firstNotNullOfOrNull { f ->
+        runCatching { JSONObject(f.readText()).let { Doc(it.getString("name"), it.getString("uri"), Kind.valueOf(it.getString("kind")), it.getLong("time")) } }.getOrNull()
+    }
+    fun draftBytes(d: Doc): ByteArray = File(drafts, slot(d) + ".bin").readBytes()
 
     /** Новый файл в папке «Документы/DocFlow», а если туда нельзя, то внутри приложения. */
     fun create(name: String, k: Kind, fill: (File) -> Unit): Doc {
@@ -125,10 +166,10 @@ class Docs(private val ctx: Context) {
     }
 
     /** Рабочая копия для показа и отправки. */
-    fun local(d: Doc): File {
+    fun local(d: Doc, draft: Boolean = false): File {
         val dir = File(ctx.cacheDir, "open").apply { deleteRecursively(); mkdirs() }
         val name = safe(d.name).let { if (it.endsWith("." + d.kind.ext, true)) it else it + "." + d.kind.ext }
-        return File(dir, name).also { copy(Uri.parse(d.uri), it) }
+        return File(dir, name).also { if (draft) it.writeBytes(draftBytes(d)) else copy(Uri.parse(d.uri), it) }
     }
 
     fun share(f: File, k: Kind) {
@@ -161,8 +202,24 @@ class Docs(private val ctx: Context) {
                 out += Doc(name, Uri.fromFile(File(path)).toString(), Kind.of(name) ?: continue, q.getLong(2) * 1000)
             }
         }
-        return out
+        // WhatsApp и Telegram прячут свои папки от общего списка, поэтому обходим их сами.
+        val root = Environment.getExternalStorageDirectory()
+        val seen = out.mapTo(HashSet()) { it.uri }
+        val dirs = listOf(File(root, "WhatsApp"), File(root, "Telegram"), File(root, "Download/Telegram")) +
+            File(root, "Android/media").listFiles().orEmpty().filter { f -> From.entries.any { f.name.contains(it.word, true) } }
+        dirs.forEach { dir -> dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
+            val u = Uri.fromFile(f).toString(); val k = Kind.of(f.name)
+            if (k != null && seen.add(u)) out += Doc(f.name, u, k, f.lastModified())
+        } }
+        // Файлы, открытые прямо из чата. Если такой же уже найден в папке мессенджера, второй раз не показываем.
+        val have = out.mapTo(HashSet()) { it.name to size(it) }
+        inbox.listFiles().orEmpty().forEach { f ->
+            val name = f.name.substringAfter('_'); val k = Kind.of(name)
+            if (k != null && (name to f.length()) !in have) out += Doc(name, Uri.fromFile(f).toString(), k, f.lastModified())
+        }
+        return out.sortedByDescending { it.time }
     }
+    private fun size(d: Doc) = File(Uri.decode(d.uri.removePrefix("file://"))).length()
 }
 
 fun whenText(t: Long): String {
