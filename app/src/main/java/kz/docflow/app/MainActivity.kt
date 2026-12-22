@@ -1,13 +1,17 @@
 package kz.docflow.app
 
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +54,12 @@ class MainActivity : ComponentActivity() {
     /** Файл, который прислало другое приложение. */
     private val incoming = Channel<Uri>(Channel.UNLIMITED)
 
+    /** Свой размер текста: подменяем системный до создания экрана, чтобы он действовал и в окнах. */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Look(base).size.scale?.let { s -> applyOverrideConfiguration(Configuration().apply { fontScale = s }) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -75,11 +85,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var busy by remember { mutableStateOf<String?>(null) }
-                fun make(what: String, wait: String, fill: (File) -> Unit) { scope.launch {
+                fun make(what: String, wait: String, kind: Kind = Kind.PDF, fill: (File) -> Unit) { scope.launch {
                     busy = wait
-                    val r = withContext(Dispatchers.IO) { runCatching { docs.create(what + " " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date()), Kind.PDF, fill) } }
+                    val r = withContext(Dispatchers.IO) { runCatching { docs.create(what + " " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date()), kind, fill) } }
                     busy = null
-                    r.onSuccess(::open).onFailure { say(if (it is InvalidPasswordException) "Один из файлов защищён паролем, его нельзя объединить" else "Не получилось собрать PDF. Проверьте, что файлы открываются и на телефоне есть место.") }
+                    r.onSuccess(::open).onFailure { say(if (it is InvalidPasswordException) "Один из файлов защищён паролем, его нельзя объединить" else "Не получилось создать файл. Проверьте, что файлы открываются и на телефоне есть место.") }
                 } }
                 fun card(uris: List<Uri>) = make("ID-карта", "Собираем лист") { f -> Make.write(f, listOf(Make.card(uris.map { Make.photo(this, it) }))) }
                 fun result(r: ActivityResult) = GmsDocumentScanningResult.fromActivityResultIntent(r.data)
@@ -89,15 +99,32 @@ class MainActivity : ComponentActivity() {
                 val carded = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
                     result(r)?.pages?.map { it.imageUri }?.takeIf { it.isNotEmpty() }?.let(::card)
                 }
+                var found by remember { mutableStateOf<String?>(null) }
+                fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+                fun read(get: ((String) -> Unit) -> String) { scope.launch {
+                    busy = "Готовим текст"
+                    val r = withContext(Dispatchers.IO) { runCatching { get { busy = it } } }
+                    busy = null
+                    r.onSuccess { if (it.isBlank()) toast("Текст не нашёлся. Снимите ближе и при хорошем свете.") else found = it }.onFailure {
+                        toast(when (it) {
+                            is Texts.NoLanguages -> "Не удалось скачать языки. При первом распознавании нужен интернет."
+                            is InvalidPasswordException -> "Файл защищён паролем"
+                            else -> "Не удалось прочитать текст"
+                        })
+                    }
+                } }
+                val texted = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+                    result(r)?.pages?.map { it.imageUri }?.takeIf { it.isNotEmpty() }?.let { l -> read { say -> Texts.photos(this, l, say) } }
+                }
                 val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { l ->
                     if (l.isNotEmpty()) make("Фото", "Собираем PDF") { f -> Make.write(f, Make.photos(l.map { Make.photo(this, it) })) }
                 }
-                fun scan(id: Boolean) {
+                fun scan(to: ActivityResultLauncher<IntentSenderRequest>) {
                     val o = GmsDocumentScannerOptions.Builder().setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).setGalleryImportAllowed(true)
-                        .setResultFormats(if (id) GmsDocumentScannerOptions.RESULT_FORMAT_JPEG else GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
-                    if (id) o.setPageLimit(2)
+                        .setResultFormats(if (to == scanned) GmsDocumentScannerOptions.RESULT_FORMAT_PDF else GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                    if (to == carded) o.setPageLimit(2)
                     GmsDocumentScanning.getClient(o.build()).getStartScanIntent(this@MainActivity)
-                        .addOnSuccessListener { (if (id) carded else scanned).launch(IntentSenderRequest.Builder(it).build()) }
+                        .addOnSuccessListener { to.launch(IntentSenderRequest.Builder(it).build()) }
                         .addOnFailureListener { say("Сканер не запустился. Проверьте интернет: при первом запуске он скачивается через сервисы Google.") }
                 }
                 var draft by remember { mutableStateOf(docs.draft()) }
@@ -129,12 +156,14 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) { look(false) }
 
                 val cur = opened
-                if (cur != null) {
-                    key(cur.uri) { Viewer(cur, docs, resumed, { docs.remember(it); recents = docs.recents() }) { opened = null; draft = docs.draft() } }
+                val text = found
+                if (text != null) TextScreen(text, ::toast, { t -> found = null; make("Текст", "Создаём документ", Kind.WORD) { f -> Texts.word(f, t) } }) { found = null }
+                else if (cur != null) {
+                    key(cur.uri) { Viewer(cur, docs, resumed, { d -> read { say -> Texts.pdf(this, docs.local(d), say) } }, { docs.remember(it); recents = docs.recents() }) { opened = null; draft = docs.draft() } }
                 } else {
                     Main(docs, recents, snack, ::open, { docs.forget(it); recents = docs.recents() },
-                        { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, { scan(false) }, { scan(true) }, { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        { l -> make("Объединённый", "Объединяем файлы") { f -> Make.merge(this, l, f) } }, { d, n -> (docs.rename(d, n) != null).also { recents = docs.recents(); if (!it) say("Не удалось переименовать. Возможно, такое имя уже занято.") } }, ::say, look, update, ::upgrade) { look(true) }
+                        { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, { scan(scanned) }, { scan(carded) }, { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        { l -> make("Объединённый", "Объединяем файлы") { f -> Make.merge(this, l, f) } }, { scan(texted) }, { s -> look.size = s; recreate() }, { d, n -> (docs.rename(d, n) != null).also { recents = docs.recents(); if (!it) say("Не удалось переименовать. Возможно, такое имя уже занято.") } }, ::say, look, update, ::upgrade) { look(true) }
                     draft?.let { d -> AlertDialog({ }, { TextButton({ draft = null; open(d); resumed = true }) { Text("Продолжить") } },
                         dismissButton = { TextButton({ docs.dropDraft(d); draft = docs.draft() }) { Text("Удалить изменения") } },
                         title = { Text("Есть несохранённая правка") }, text = { Text("Приложение закрылось раньше, чем вы сохранили «${d.name}».") }) }

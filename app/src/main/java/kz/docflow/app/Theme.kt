@@ -10,7 +10,10 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
@@ -23,7 +26,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** Цвет приложения: основной и фон для светлой темы, то же для тёмной. */
 enum class Tint(val title: String, val light: Color, val lightBack: Color, val dark: Color, val darkBack: Color) {
@@ -48,12 +54,16 @@ enum class Tint(val title: String, val light: Color, val lightBack: Color, val d
 }
 enum class Night(val title: String) { AUTO("Как в телефоне"), OFF("Светлая"), ON("Тёмная") }
 
+/** Размер текста в приложении. На сами документы не влияет. */
+enum class Size(val title: String, val scale: Float?) { AUTO("Как в телефоне", null), SMALL("Мелкий", .85f), NORMAL("Обычный", 1f), LARGE("Крупный", 1.15f), HUGE("Очень крупный", 1.3f) }
+
 /** Настройки вида. Меняются сразу и остаются после перезапуска. */
 class Look(c: Context) {
     private val p = c.getSharedPreferences("look", Context.MODE_PRIVATE)
     private var tintNow by mutableStateOf(Tint.entries.find { it.name == p.getString("tint", null) } ?: Tint.BLUE)
     private var nightNow by mutableStateOf(Night.entries.find { it.name == p.getString("night", null) } ?: Night.AUTO)
     var tint: Tint get() = tintNow; set(v) { tintNow = v; p.edit().putString("tint", v.name).apply() }
+    var size: Size get() = Size.entries.find { it.name == p.getString("size", null) } ?: Size.AUTO; set(v) { p.edit().putString("size", v.name).commit() }
     var night: Night get() = nightNow; set(v) { nightNow = v; p.edit().putString("night", v.name).apply() }
 }
 
@@ -72,6 +82,15 @@ fun DocFlowTheme(look: Look, content: @Composable () -> Unit) {
         titleMedium = t.titleMedium.o(), titleSmall = t.titleSmall.o(), labelLarge = t.labelLarge.o(), labelMedium = t.labelMedium.o(), labelSmall = t.labelSmall.o()
     ), content = content)
 }
+
+/** Подпись в одну строку: если не помещается, шрифт уменьшается, а не переносится. */
+@Composable
+fun Line(t: String, size: Int, m: Modifier = Modifier, color: Color = Color.Unspecified, weight: FontWeight = FontWeight.SemiBold) =
+    Text(t, m, color = color, fontWeight = weight, maxLines = 1, softWrap = false, textAlign = TextAlign.Center, autoSize = TextAutoSize.StepBased(6.sp, size.sp, .25.sp))
+
+/** Размер подписи под значком: растёт вместе со шрифтом, но не больше max, чтобы слова в узких столбцах не рвались. */
+@Composable
+fun label(size: Int, max: Float) = with(LocalDensity.current) { size.sp.toDp().coerceAtMost(max.dp).toSp() }
 
 private fun icon(d: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
     .addPath(addPathNodes(d), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()

@@ -28,14 +28,18 @@ object Make {
     private const val A4W = 595f
     private const val A4H = 842f
 
-    fun photo(c: Context, uri: Uri): Pic {
+    fun bitmap(c: Context, uri: Uri, side: Float = SIDE): Bitmap {
         val b = if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, uri)) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val k = min(1f, SIDE / max(info.size.width, info.size.height))
+            val k = min(1f, side / max(info.size.width, info.size.height))
             d.setTargetSize((info.size.width * k).roundToInt().coerceAtLeast(1), (info.size.height * k).roundToInt().coerceAtLeast(1))
         } else old(c, uri)
         // У прозрачной картинки фон должен стать белым, а не чёрным.
-        val flat = if (!b.hasAlpha()) b else Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).also { android.graphics.Canvas(it).run { drawColor(-1); drawBitmap(b, 0f, 0f, null) } }
+        return if (!b.hasAlpha()) b else Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).also { android.graphics.Canvas(it).run { drawColor(-1); drawBitmap(b, 0f, 0f, null) } }
+    }
+
+    fun photo(c: Context, uri: Uri): Pic {
+        val flat = bitmap(c, uri)
         val o = ByteArrayOutputStream(); check(flat.compress(Bitmap.CompressFormat.JPEG, 85, o))
         return Pic(o.toByteArray(), flat.width, flat.height)
     }

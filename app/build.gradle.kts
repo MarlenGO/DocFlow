@@ -7,7 +7,9 @@ android {
     namespace = "kz.docflow.app"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
-    defaultConfig { applicationId = "kz.docflow.app"; minSdk = 26; targetSdk = 36; versionCode = 4; versionName = "0.4" }
+    defaultConfig { applicationId = "kz.docflow.app"; minSdk = 26; targetSdk = 36; versionCode = 5; versionName = "0.5"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
+    packaging { jniLibs.useLegacyPackaging = true }
     buildTypes { release { isMinifyEnabled = true; isShrinkResources = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         signingConfig = signingConfigs.getByName("debug") } }
@@ -23,6 +25,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     testImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

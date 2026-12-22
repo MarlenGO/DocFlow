@@ -69,7 +69,7 @@ private class Editing {
 }
 
 @Composable
-fun Viewer(d: Doc, docs: Docs, draft: Boolean, onSaved: (Doc) -> Unit, close: () -> Unit) {
+fun Viewer(d: Doc, docs: Docs, draft: Boolean, onText: (Doc) -> Unit, onSaved: (Doc) -> Unit, close: () -> Unit) {
     val file by produceState<Result<File>?>(null, d.uri) { value = withContext(Dispatchers.IO) { runCatching { docs.local(d, draft) } } }
     var note by remember { mutableStateOf(d.kind.title) }
     var target by remember { mutableStateOf(d) }
@@ -113,6 +113,7 @@ fun Viewer(d: Doc, docs: Docs, draft: Boolean, onSaved: (Doc) -> Unit, close: ()
                 IconButton({ ed.js("DF.redo()") }) { Icon(Ic.redo, "Вернуть", tint = cs.onSurface) }
                 Button({ ed.save() }, Modifier.padding(horizontal = 6.dp).height(44.dp), enabled = ed.dirty && !ed.saving, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Сохранить", fontSize = 15.sp) }
             } else {
+                if (d.kind == Kind.PDF) IconButton({ onText(d) }) { Icon(Ic.text, "Извлечь текст", tint = cs.primary) }
                 if (ed.can) IconButton(ed::start) { Icon(Ic.edit, "Править", tint = cs.primary) }
                 IconButton({ file?.getOrNull()?.let { docs.share(it, d.kind) } }) { Icon(Ic.share, "Поделиться", tint = cs.onSurface) }
             }

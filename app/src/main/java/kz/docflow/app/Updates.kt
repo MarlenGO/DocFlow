@@ -11,7 +11,7 @@ import java.security.MessageDigest
 
 data class Release(val version: String, val url: String, val size: Long, val sha256: String)
 
-/** Обновления из релизов GitHub. Только здесь приложение выходит в интернет. */
+/** Обновления из релизов GitHub и загрузка файлов с проверкой. Только здесь приложение выходит в интернет. */
 object Updates {
     private const val LATEST = "https://api.github.com/repos/MarlenGO/DocFlow/releases/latest"
 
@@ -46,17 +46,22 @@ object Updates {
 
     fun download(c: Context, r: Release, progress: (Float) -> Unit): File {
         val f = File(File(c.cacheDir, "update").apply { deleteRecursively(); mkdirs() }, "DocFlow-${r.version}.apk")
-        val h = connect(r.url)
+        fetch(r.url, r.sha256, f) { progress(it.toFloat() / r.size) }
+        return f
+    }
+
+    /** Скачать файл и убедиться, что пришло именно то, что ждали. */
+    fun fetch(url: String, sha256: String, f: File, progress: (Long) -> Unit) {
+        val h = connect(url)
         val sum = MessageDigest.getInstance("SHA-256")
         try {
             check(h.responseCode == 200) { "GitHub ответил ${h.responseCode}" }
             h.inputStream.use { i -> f.outputStream().use { o ->
                 val b = ByteArray(65536); var done = 0L
-                while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); sum.update(b, 0, n); done += n; progress(done.toFloat() / r.size) }
+                while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); sum.update(b, 0, n); done += n; progress(done) }
             } }
         } finally { h.disconnect() }
-        if (sum.digest().joinToString("") { "%02x".format(it) } != r.sha256) { f.delete(); error("Файл обновления повреждён") }
-        return f
+        if (sum.digest().joinToString("") { "%02x".format(it) } != sha256) { f.delete(); error("Скачанный файл повреждён") }
     }
 
     /** Установку подтверждает сам Android; он же проверяет, что подпись совпадает с установленной версией. */

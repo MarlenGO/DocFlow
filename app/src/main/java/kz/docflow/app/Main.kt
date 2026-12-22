@@ -36,7 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Size as Area
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -61,7 +61,7 @@ private val pdf = Tool(Ic.file, "PDF", "Все файлы PDF на телефо�
 private val photo = Tool(Ic.image, "Фото в PDF", "Собрать снимки в один файл", true)
 private val open = Tool(Ic.folder, "Открыть", "Выбрать файл в памяти или в облаке", true)
 private val id = Tool(Ic.id, "ID-карта", "Две стороны на одном листе", true)
-private val text = Tool(Ic.text, "Извлечь текст", "Распознать текст на снимке")
+private val text = Tool(Ic.text, "Извлечь текст", "Снять бумагу и получить текст или Word", true)
 private val sign = Tool(Ic.sign, "Подписать", "Поставить подпись в PDF")
 private val merge = Tool(Ic.merge, "Объединить PDF", "Сложить несколько файлов в один", true)
 private val all = Tool(Ic.apps, "Все", "", true)
@@ -70,7 +70,7 @@ fun hasFiles(c: Context) = if (Build.VERSION.SDK_INT >= 30) Environment.isExtern
     else c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, onCard: () -> Unit, onPhotos: () -> Unit, onMerge: (List<Doc>) -> Unit, onRename: (Doc, String) -> Boolean, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
+fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, onCard: () -> Unit, onPhotos: () -> Unit, onMerge: (List<Doc>) -> Unit, onText: () -> Unit, onSize: (Size) -> Unit, onRename: (Doc, String) -> Boolean, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
@@ -98,6 +98,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
             scan -> onScan()
             id -> onCard()
             photo -> onPhotos()
+            text -> onText()
             merge -> { picked = emptyList(); merging = true }
             pdf -> { filter = Kind.PDF; from = null; tab = 1 }
             all -> tab = 2
@@ -118,7 +119,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                 listOf(Ic.home to "Главная", Ic.folder to "Файлы", Ic.apps to "Инструменты", Ic.settings to "Настройки").forEachIndexed { i, (icon, name) ->
                     val c = if (tab == i) cs.primary else cs.onSurfaceVariant
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { tab = i; if (i == 1) { filter = null; from = null } }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(icon, null, tint = c); Text(name, color = c, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(icon, null, tint = c); Text(name, color = c, fontSize = label(13, 13.5f), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -188,7 +189,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                 }
                 else -> {
                     Text("Настройки", Modifier.padding(20.dp, 18.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
-                    Sheet { Settings(look, Updates.current(ctx), onCheck) }
+                    Sheet { Settings(look, Updates.current(ctx), onSize, onCheck) }
                 }
             }
         }
@@ -236,7 +237,13 @@ private fun MergeScreen(phone: List<Doc>?, allowed: Boolean, docs: Docs, picked:
 }
 
 @Composable
-private fun Settings(look: Look, version: String, onCheck: () -> Unit) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+private fun Choice(name: String, on: Boolean, size: Float = 16f, go: () -> Unit) =
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.RadioButton, onClick = go).heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(on, null, Modifier.padding(end = 14.dp)); Text(name, fontSize = size.sp)
+    }
+
+@Composable
+private fun Settings(look: Look, version: String, onSize: (Size) -> Unit, onCheck: () -> Unit) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
     val cs = MaterialTheme.colorScheme
     val night = cs.background == look.tint.darkBack
     Text("Цвет", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
@@ -249,7 +256,7 @@ private fun Settings(look: Look, version: String, onCheck: () -> Unit) = Column(
                     Box(Modifier.size(52.dp).border(2.dp, if (on) c else Color.Transparent, CircleShape).padding(5.dp).clip(CircleShape).background(c), Alignment.Center) {
                         if (on) Icon(Ic.check, null, tint = if (night) t.darkBack else Color.White)
                     }
-                    Text(t.title, Modifier.padding(top = 6.dp), fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    Line(t.title, 13, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), weight = FontWeight.Normal)
                 }
             }
             repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -257,11 +264,11 @@ private fun Settings(look: Look, version: String, onCheck: () -> Unit) = Column(
     }
     Spacer(Modifier.height(20.dp))
     Text("Тема", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-    Night.entries.forEach { n ->
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).selectable(look.night == n, role = Role.RadioButton) { look.night = n }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(look.night == n, null, Modifier.padding(end = 14.dp)); Text(n.title, fontSize = 16.sp)
-        }
-    }
+    Night.entries.forEach { n -> Choice(n.title, look.night == n) { look.night = n } }
+    Spacer(Modifier.height(20.dp))
+    Text("Размер текста", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    Text("Меняет меню и списки. Документы остаются как есть.", fontSize = 14.sp, color = cs.onSurfaceVariant)
+    Size.entries.forEach { s -> Choice(s.title, look.size == s, 16f * (s.scale ?: 1f)) { onSize(s) } }
     Spacer(Modifier.height(20.dp))
     Text("Приложение", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -301,7 +308,7 @@ private fun ToolButton(t: Tool, m: Modifier, go: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(m.clip(RoundedCornerShape(18.dp)).clickable(onClick = go).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(cs.surface), Alignment.Center) { Icon(t.icon, null, Modifier.size(26.dp), cs.primary) }
-        Text(t.name, Modifier.padding(top = 6.dp).heightIn(min = 34.dp), color = cs.onBackground, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        Text(t.name, Modifier.padding(top = 6.dp).heightIn(min = 34.dp), color = cs.onBackground, fontSize = label(13, 15.5f), lineHeight = label(16, 19f), fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
     }
 }
 
@@ -370,7 +377,7 @@ private fun Preview(d: Doc) {
     img?.let { Image(it, null, m, Alignment.TopCenter, ContentScale.Crop); return }
     Canvas(m) {
         val u = size.width / 46
-        fun bar(x: Float, y: Float, w: Float, h: Float, c: Color) = drawRect(c, Offset(x * u, y * u), Size(w * u, h * u))
+        fun bar(x: Float, y: Float, w: Float, h: Float, c: Color) = drawRect(c, Offset(x * u, y * u), Area(w * u, h * u))
         val grey = Color(0xFFA9AABD)
         when (d.kind) {
             Kind.EXCEL -> {

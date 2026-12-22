@@ -61,7 +61,7 @@ class FilesTest {
             val f = File(app.cacheDir, "$w$h.png"); f.outputStream().use { android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(c) }.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
             return android.graphics.BitmapFactory.decodeFile(f.path).let { b -> val o = java.io.ByteArrayOutputStream(); b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, o); Pic(o.toByteArray(), b.width, b.height) }
         }
-        val dir = File("build/made").apply { deleteRecursively(); mkdirs() }
+        val dir = File("build/made").apply { mkdirs() }
         val a = pic(1200, 750, 0xFFCC2222.toInt()); val b = pic(600, 900, 0xFF2255CC.toInt())
         val one = File(dir, "photos.pdf"); val two = File(dir, "card.pdf")
         Make.write(one, Make.photos(listOf(a, b))); Make.write(two, listOf(Make.card(listOf(a, a))))
