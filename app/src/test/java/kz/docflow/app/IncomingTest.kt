@@ -11,8 +11,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.File
 
 /** Файл, открытый из другого приложения, должен сразу показаться, а не остаться на главном экране. */
 @OptIn(ExperimentalTestApi::class)
@@ -22,8 +22,12 @@ class IncomingTest {
     @get:Rule val rule = createEmptyComposeRule()
     private val app = ApplicationProvider.getApplicationContext<android.app.Application>()
 
-    private fun view(name: String) = Intent(app, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-        .setData(Uri.fromFile(File(app.cacheDir, name).apply { writeText("проба $name") }))
+    /** Так файл отдают WhatsApp и Telegram: адресом content://, а не путём. */
+    private fun view(name: String): Intent {
+        val uri = Uri.parse("content://chat/files/" + Uri.encode(name))
+        shadowOf(app.contentResolver).registerInputStream(uri, "проба $name".byteInputStream())
+        return Intent(app, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(uri)
+    }
 
     @Test fun opensFileOnStart() {
         ActivityScenario.launch<MainActivity>(view("Первый.docx")).use {
