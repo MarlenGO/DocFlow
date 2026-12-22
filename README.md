@@ -1,8 +1,8 @@
 # DocFlow
 
-Android-приложение для документов: открывает PDF, Word (.docx), Excel (.xlsx) и PowerPoint (.pptx).
+Android-приложение для документов: открывает PDF, Word (.docx), Excel (.xlsx) и PowerPoint (.pptx), правит текст в Word и ячейки в Excel с пересчётом формул, сканирует бумаги камерой в PDF.
 
-Файлы никуда не отправляются. Интернет нужен только для проверки обновлений в релизах этого репозитория.
+Файлы остаются на телефоне. Интернет нужен для обновлений из релизов этого репозитория и для сканера Google ML Kit: снимки он обрабатывает на телефоне, но при первом запуске скачивается и передаёт Google статистику работы.
 
 ## Сборка
 
@@ -18,4 +18,6 @@ Android-приложение для документов: открывает PDF
 - [PptxViewJS](https://www.npmjs.com/package/pptxviewjs), MIT
 - [JSZip](https://github.com/Stuk/jszip), MIT
 - [Chart.js](https://github.com/chartjs/Chart.js), MIT
+- [fast-formula-parser](https://github.com/LesterLyu/fast-formula-parser), MIT
+- [ML Kit Document Scanner](https://developers.google.com/ml-kit/vision/doc-scanner), условия Google
 - Шрифты Onest, Carlito, Tinos и Arimo с Google Fonts

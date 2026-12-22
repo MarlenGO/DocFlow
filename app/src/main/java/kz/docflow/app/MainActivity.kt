@@ -4,10 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,11 +17,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 sealed interface Update {
     data object None : Update
@@ -39,8 +45,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) take(intent)
         val docs = Docs(this)
+        val look = Look(this)
         setContent {
-            DocFlowTheme {
+            DocFlowTheme(look) {
                 var opened by remember { mutableStateOf<Doc?>(null) }
                 var recents by remember { mutableStateOf(docs.recents()) }
                 val snack = remember { SnackbarHostState() }
@@ -50,9 +57,26 @@ class MainActivity : ComponentActivity() {
 
                 val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) {
-                        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        runCatching { contentResolver.takePersistableUriPermission(uri, read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+                            .onFailure { runCatching { contentResolver.takePersistableUriPermission(uri, read) } }
                         docs.describe(uri)?.let(::open) ?: say(UNSUPPORTED)
                     }
+                }
+                val scanned = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+                    val uri = GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pdf?.uri
+                    if (uri != null) scope.launch {
+                        val name = "Скан " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date())
+                        withContext(Dispatchers.IO) { runCatching { docs.create(name, Kind.PDF) { f -> contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } } } }
+                            .onSuccess(::open).onFailure { say("Не удалось сохранить скан. Проверьте, есть ли место на телефоне.") }
+                    }
+                }
+                fun scan() {
+                    val o = GmsDocumentScannerOptions.Builder().setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                        .setGalleryImportAllowed(true).setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF).build()
+                    GmsDocumentScanning.getClient(o).getStartScanIntent(this@MainActivity)
+                        .addOnSuccessListener { scanned.launch(IntentSenderRequest.Builder(it).build()) }
+                        .addOnFailureListener { say("Сканер не запустился. Проверьте интернет: при первом запуске он скачивается через сервисы Google.") }
                 }
                 LaunchedEffect(Unit) {
                     for (uri in incoming) {
@@ -83,11 +107,10 @@ class MainActivity : ComponentActivity() {
 
                 val cur = opened
                 if (cur != null) {
-                    BackHandler { opened = null }
-                    key(cur.uri) { Viewer(cur, docs) { opened = null } }
+                    key(cur.uri) { Viewer(cur, docs, { docs.remember(it); recents = docs.recents() }) { opened = null } }
                 } else {
                     Main(docs, recents, snack, ::open, { docs.forget(it); recents = docs.recents() },
-                        { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, ::say, update, ::upgrade) { look(true) }
+                        { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, ::scan, ::say, look, update, ::upgrade) { look(true) }
                 }
             }
         }

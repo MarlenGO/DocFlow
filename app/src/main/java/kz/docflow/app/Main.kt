@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,7 +56,7 @@ import kotlinx.coroutines.withContext
 
 private class Tool(val icon: ImageVector, val name: String, val about: String, val ready: Boolean = false)
 
-private val scan = Tool(Ic.scan, "Скан", "Снять документ камерой")
+private val scan = Tool(Ic.scan, "Скан", "Снять документ камерой", true)
 private val pdf = Tool(Ic.file, "PDF", "Все файлы PDF на телефоне", true)
 private val photo = Tool(Ic.image, "Фото в PDF", "Собрать снимки в один файл")
 private val open = Tool(Ic.folder, "Открыть", "Выбрать файл в памяти или в облаке", true)
@@ -67,7 +70,7 @@ fun hasFiles(c: Context) = if (Build.VERSION.SDK_INT >= 30) Environment.isExtern
     else c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, say: (String) -> Unit, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
+fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
@@ -87,6 +90,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
     val use: (Tool) -> Unit = { t ->
         when (t) {
             open -> onPick()
+            scan -> onScan()
             pdf -> { filter = Kind.PDF; tab = 1 }
             all -> tab = 2
             else -> say("«${t.name}» появится в следующих версиях")
@@ -100,7 +104,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
             Row(Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                listOf(Ic.home to "Главная", Ic.folder to "Файлы", Ic.apps to "Инструменты").forEachIndexed { i, (icon, name) ->
+                listOf(Ic.home to "Главная", Ic.folder to "Файлы", Ic.apps to "Инструменты", Ic.settings to "Настройки").forEachIndexed { i, (icon, name) ->
                     val c = if (tab == i) cs.primary else cs.onSurfaceVariant
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { tab = i; if (i == 1) filter = null }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(icon, null, tint = c); Text(name, color = c, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -113,13 +117,13 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
         }
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
-            if (tab != 2) Search(query) { query = it }
+            if (tab < 2) Search(query) { query = it }
             if (tab != 1 && query.isEmpty()) UpdateCard(update, onUpdate)
             val found = remember(query, recents, phone) {
                 (recents + phone.orEmpty()).distinctBy { it.uri }.filter { it.name.contains(query.trim(), true) }
             }
             when {
-                query.isNotBlank() && tab != 2 -> Sheet {
+                query.isNotBlank() && tab < 2 -> Sheet {
                     if (found.isEmpty()) Empty("Ничего не нашлось", if (allowed) "Проверьте название файла." else "Поиск идёт только по недавним. Разрешите доступ к файлам, чтобы искать по всему телефону.", if (allowed) null else "Разрешить доступ", grant)
                     else Files(found, docs, onOpen, null)
                 }
@@ -146,13 +150,13 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                     }
                     val list = phone?.filter { filter == null || it.kind == filter }
                     when {
-                        !allowed -> Empty("Показать документы на телефоне", "Разрешите доступ к файлам, и DocFlow соберёт здесь все PDF, Word, Excel и PowerPoint. Файлы никуда не отправляются: интернет нужен только для обновлений приложения.", "Разрешить доступ", grant)
+                        !allowed -> Empty("Показать документы на телефоне", "Разрешите доступ к файлам, и DocFlow соберёт здесь все PDF, Word, Excel и PowerPoint. Файлы остаются на телефоне.", "Разрешить доступ", grant)
                         list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                         list.isEmpty() -> Empty("Таких файлов нет", "Можно выбрать документ в другой папке или в облаке.", "Открыть файл", onPick)
                         else -> Files(list, docs, onOpen, null)
                     }
                 }
-                else -> {
+                tab == 2 -> {
                     Text("Инструменты", Modifier.padding(20.dp, 18.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
                     Sheet {
                         LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) {
@@ -163,17 +167,50 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                                     if (!t.ready) Text("Скоро", fontSize = 14.sp, color = cs.onSurfaceVariant)
                                 }
                             }
-                            item {
-                                Row(Modifier.fillMaxWidth().padding(20.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Версия ${Updates.current(ctx)}", Modifier.weight(1f), fontSize = 14.sp, color = cs.onSurfaceVariant)
-                                    TextButton(onCheck) { Text("Проверить обновления", fontSize = 15.sp) }
-                                }
-                            }
                         }
                     }
                 }
+                else -> {
+                    Text("Настройки", Modifier.padding(20.dp, 18.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
+                    Sheet { Settings(look, Updates.current(ctx), onCheck) }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun Settings(look: Look, version: String, onCheck: () -> Unit) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+    val cs = MaterialTheme.colorScheme
+    val night = cs.background == look.tint.darkBack
+    Text("Цвет", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(10.dp))
+    Tint.entries.chunked(4).forEach { row ->
+        Row(Modifier.fillMaxWidth()) {
+            row.forEach { t ->
+                val on = look.tint == t; val c = if (night) t.dark else t.light
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.RadioButton) { look.tint = t }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(52.dp).border(2.dp, if (on) c else Color.Transparent, CircleShape).padding(5.dp).clip(CircleShape).background(c), Alignment.Center) {
+                        if (on) Icon(Ic.check, null, tint = if (night) t.darkBack else Color.White)
+                    }
+                    Text(t.title, Modifier.padding(top = 6.dp), fontSize = 13.sp, maxLines = 1, softWrap = false)
+                }
+            }
+            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    Text("Тема", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    Night.entries.forEach { n ->
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).selectable(look.night == n, role = Role.RadioButton) { look.night = n }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(look.night == n, null, Modifier.padding(end = 14.dp)); Text(n.title, fontSize = 16.sp)
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    Text("Приложение", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Версия $version", Modifier.weight(1f), fontSize = 16.sp)
+        TextButton(onCheck) { Text("Проверить обновления", fontSize = 15.sp) }
     }
 }
 

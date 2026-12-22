@@ -2,7 +2,9 @@ package kz.docflow.app
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -67,6 +69,7 @@ class Docs(private val ctx: Context) {
 
     /** Файл из WhatsApp или почты доступен один раз, поэтому сохраняем копию у себя. */
     fun keep(d: Doc): Doc {
+        onDisk(d)?.let { return d.copy(uri = Uri.fromFile(it).toString()) }
         inbox.mkdirs()
         val f = File(inbox, "${System.currentTimeMillis()}_${safe(d.name)}")
         copy(Uri.parse(d.uri), f)
@@ -74,6 +77,51 @@ class Docs(private val ctx: Context) {
         val same = inbox.listFiles().orEmpty().find { it != f && it.name.substringAfter('_') == safe(d.name) && it.length() == f.length() && it.readBytes().contentEquals(f.readBytes()) }
         if (same != null) f.delete()
         return d.copy(uri = Uri.fromFile(same ?: f).toString())
+    }
+
+    /** Файл из проводника лежит на телефоне: находим его самого, чтобы правка сохранялась в него, а не в копию. */
+    private fun onDisk(d: Doc): File? = runCatching {
+        if (!hasFiles(ctx)) return null
+        val uri = Uri.parse(d.uri); val root = Environment.getExternalStorageDirectory().canonicalFile
+        val parts = uri.pathSegments.flatMap { it.split('/') }.filter { it.isNotEmpty() }
+        val f = (parts.indices.map { File(root, parts.drop(it).joinToString("/")) } + File(uri.path ?: "")).map { it.canonicalFile }
+            .find { it.startsWith(root) && !it.startsWith(File(root, "Android")) && it.isFile } ?: return null
+        // Адрес прислало чужое приложение, поэтому сверяем содержимое.
+        val same = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }.contentEquals(f.readBytes())
+        f.takeIf { same }
+    }.getOrNull()
+
+    enum class Saved { SAME, INBOX, COPY }
+
+    /** Записать правку. Если исходный файл закрыт от записи, правка не пропадает: сохраняем копию рядом с документами. */
+    fun write(d: Doc, b: ByteArray): Pair<Doc, Saved> {
+        require(b.size > 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte())
+        val uri = Uri.parse(d.uri)
+        return runCatching {
+            if (uri.scheme == "file") { val f = File(uri.path!!); replace(f, b); d to if (f.parentFile == inbox) Saved.INBOX else Saved.SAME }
+            else { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(b) }; d to Saved.SAME }
+        }.getOrElse { create(d.name.substringBeforeLast('.') + " (изменён)", d.kind) { o -> o.writeBytes(b) } to Saved.COPY }
+    }
+
+    /** Сначала пишем рядом, потом подменяем: сбой посередине не испортит документ. */
+    private fun replace(f: File, b: ByteArray) {
+        check(f.exists() && f.canWrite())
+        val t = File(f.parentFile, ".docflow-${f.name}")
+        if (runCatching { t.writeBytes(b); t.renameTo(f) }.getOrDefault(false)) return
+        t.delete(); f.writeBytes(b)
+    }
+
+    /** Новый файл в папке «Документы/DocFlow», а если туда нельзя, то внутри приложения. */
+    fun create(name: String, k: Kind, fill: (File) -> Unit): Doc {
+        val public = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "DocFlow")
+        fun put(dir: File): File {
+            dir.mkdirs(); val n = safe(name); var f = File(dir, "$n.${k.ext}"); var i = 2
+            while (f.exists()) f = File(dir, "$n ${i++}.${k.ext}")
+            return f.also(fill)
+        }
+        val f = runCatching { put(public) }.getOrElse { put(File(ctx.filesDir, "made")) }
+        if (f.startsWith(public)) MediaScannerConnection.scanFile(ctx, arrayOf(f.path), arrayOf(k.mime), null)
+        return Doc(f.name, Uri.fromFile(f).toString(), k, System.currentTimeMillis())
     }
 
     /** Рабочая копия для показа и отправки. */

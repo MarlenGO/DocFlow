@@ -62,3 +62,10 @@ body.x{background:#fff;overflow:hidden}
 #grid thead th{top:0;z-index:2;height:22px}#grid tbody th{left:0;z-index:1}#grid thead th:first-child{left:0;z-index:3}
 #grid td.sel{box-shadow:inset 0 0 0 2px #107C41}
 #more{margin:12px;height:44px;padding:0 18px;border:0;border-radius:22px;background:#E9E9F2;font:15px Arimo}
+.editing [contenteditable=true]{outline:none;-webkit-user-select:text;user-select:text;caret-color:#1F5FD1;min-width:8px}
+.editing [contenteditable=true]:focus{background:#EAF2FF}
+#fx input,#fx button{display:none}
+.editing #fx span{display:none}
+.editing #fx input{display:block;flex:1;min-width:0;height:36px;margin:0 6px;padding:0 10px;box-sizing:border-box;border:2px solid #107C41;border-radius:10px;font:17px Calibri;outline:none}
+.editing #fx button{display:block;flex:none;width:44px;height:44px;border:0;background:none;color:#0F5C33;font:700 15px Arimo}
+.editing #fx #ok{font-size:22px}
