@@ -43,6 +43,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private class NoTable : Exception()
+
 sealed interface Update {
     data object None : Update
     data class Found(val release: Release) : Update
@@ -84,12 +86,18 @@ class MainActivity : ComponentActivity() {
                         docs.describe(uri)?.let(::open) ?: say(UNSUPPORTED)
                     }
                 }
+                fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
                 var busy by remember { mutableStateOf<String?>(null) }
-                fun make(what: String, wait: String, kind: Kind = Kind.PDF, fill: (File) -> Unit) { scope.launch {
+                fun make(what: String, wait: String, kind: Kind = Kind.PDF, dated: Boolean = true, fill: (File) -> Unit) { scope.launch {
                     busy = wait
-                    val r = withContext(Dispatchers.IO) { runCatching { docs.create(what + " " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date()), kind, fill) } }
+                    val r = withContext(Dispatchers.IO) { runCatching { docs.create(what + if (dated) " " + SimpleDateFormat("dd.MM.yyyy HH-mm", Locale.ROOT).format(Date()) else "", kind, fill) } }
                     busy = null
-                    r.onSuccess(::open).onFailure { say(if (it is InvalidPasswordException) "Один из файлов защищён паролем, его нельзя объединить" else "Не получилось создать файл. Проверьте, что файлы открываются и на телефоне есть место.") }
+                    r.onSuccess(::open).onFailure { toast(when (it) {
+                        is InvalidPasswordException -> "Один из файлов защищён паролем, его нельзя объединить"
+                        is Texts.NoLanguages -> "Не удалось скачать языки. При первом распознавании нужен интернет."
+                        is NoTable -> "Таблица не нашлась. Снимите её ровно и целиком."
+                        else -> "Не получилось создать файл. Проверьте, что файлы открываются и на телефоне есть место."
+                    }) }
                 } }
                 fun card(uris: List<Uri>) = make("ID-карта", "Собираем лист") { f -> Make.write(f, listOf(Make.card(uris.map { Make.photo(this, it) }))) }
                 fun result(r: ActivityResult) = GmsDocumentScanningResult.fromActivityResultIntent(r.data)
@@ -100,7 +108,6 @@ class MainActivity : ComponentActivity() {
                     result(r)?.pages?.map { it.imageUri }?.takeIf { it.isNotEmpty() }?.let(::card)
                 }
                 var found by remember { mutableStateOf<String?>(null) }
-                fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
                 fun read(get: ((String) -> Unit) -> String) { scope.launch {
                     busy = "Готовим текст"
                     val r = withContext(Dispatchers.IO) { runCatching { get { busy = it } } }
@@ -115,6 +122,21 @@ class MainActivity : ComponentActivity() {
                 } }
                 val texted = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
                     result(r)?.pages?.map { it.imageUri }?.takeIf { it.isNotEmpty() }?.let { l -> read { say -> Texts.photos(this, l, say) } }
+                }
+                val tabled = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+                    result(r)?.pages?.map { it.imageUri }?.takeIf { it.isNotEmpty() }?.let { l -> make("Таблица", "Готовим таблицу", Kind.EXCEL) { f ->
+                        val t = Texts.tables(this, l) { busy = it }.filter { it.isNotEmpty() }
+                        if (t.isEmpty()) throw NoTable()
+                        Sheets.write(f, t)
+                    } }
+                }
+                var signing by remember { mutableStateOf<Pair<String, File>?>(null) }
+                val toSign = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    val d = uri?.let { docs.describe(it) }
+                    if (d != null) scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { docs.local(d).also { PdfFile(it).close() } } }.onSuccess { signing = d.name to it }
+                            .onFailure { toast(if (it is SecurityException) "Этот PDF защищён паролем, подпись в него поставить нельзя" else "Не удалось открыть PDF") }
+                    }
                 }
                 val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { l ->
                     if (l.isNotEmpty()) make("Фото", "Собираем PDF") { f -> Make.write(f, Make.photos(l.map { Make.photo(this, it) })) }
@@ -157,13 +179,15 @@ class MainActivity : ComponentActivity() {
 
                 val cur = opened
                 val text = found
-                if (text != null) TextScreen(text, ::toast, { t -> found = null; make("Текст", "Создаём документ", Kind.WORD) { f -> Texts.word(f, t) } }) { found = null }
+                val sheet = signing
+                if (sheet != null) SignScreen(sheet.second, { signing = null }) { sig, spot -> signing = null; make(sheet.first.substringBeforeLast('.') + " (подписан)", "Ставим подпись", dated = false) { f -> Make.sign(this, sheet.second, f, sig, spot) } }
+                else if (text != null) TextScreen(text, ::toast, { t -> found = null; make("Текст", "Создаём документ", Kind.WORD) { f -> Texts.word(f, t) } }) { found = null }
                 else if (cur != null) {
-                    key(cur.uri) { Viewer(cur, docs, resumed, { d -> read { say -> Texts.pdf(this, docs.local(d), say) } }, { docs.remember(it); recents = docs.recents() }) { opened = null; draft = docs.draft() } }
+                    key(cur.uri) { Viewer(cur, docs, resumed, { f -> read { say -> Texts.pdf(this, f, say) } }, { f -> signing = cur.name to f }, { docs.remember(it); recents = docs.recents() }) { opened = null; draft = docs.draft() } }
                 } else {
                     Main(docs, recents, snack, ::open, { docs.forget(it); recents = docs.recents() },
                         { pick.launch(Kind.entries.map { it.mime }.toTypedArray()) }, { scan(scanned) }, { scan(carded) }, { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        { l -> make("Объединённый", "Объединяем файлы") { f -> Make.merge(this, l, f) } }, { scan(texted) }, { s -> look.size = s; recreate() }, { d, n -> (docs.rename(d, n) != null).also { recents = docs.recents(); if (!it) say("Не удалось переименовать. Возможно, такое имя уже занято.") } }, ::say, look, update, ::upgrade) { look(true) }
+                        { l -> make("Объединённый", "Объединяем файлы") { f -> Make.merge(this, l, f) } }, { scan(texted) }, { scan(tabled) }, { toSign.launch(arrayOf(Kind.PDF.mime)) }, { s -> look.size = s; recreate() }, { d, n -> (docs.rename(d, n) != null).also { recents = docs.recents(); if (!it) say("Не удалось переименовать. Возможно, такое имя уже занято.") } }, ::say, look, update, ::upgrade) { look(true) }
                     draft?.let { d -> AlertDialog({ }, { TextButton({ draft = null; open(d); resumed = true }) { Text("Продолжить") } },
                         dismissButton = { TextButton({ docs.dropDraft(d); draft = docs.draft() }) { Text("Удалить изменения") } },
                         title = { Text("Есть несохранённая правка") }, text = { Text("Приложение закрылось раньше, чем вы сохранили «${d.name}».") }) }

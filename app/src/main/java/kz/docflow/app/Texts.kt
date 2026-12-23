@@ -47,11 +47,32 @@ object Texts {
             api.setVariable("thresholding_method", "2") // Порог подстраивается под тень, иначе тёмный край листа теряется.
         }
         fun read(b: Bitmap): String { api.setImage(b); return api.utF8Text.orEmpty().also { api.clear() } }
+        /** Одна ячейка таблицы. Одиночную цифру распознаватель может принять за помеху, тогда читаем её как один знак. */
+        fun cell(b: Bitmap, lines: Int): String {
+            api.pageSegMode = if (lines > 1) TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK else TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+            val t = read(b).trim(); if (t.isNotEmpty() || lines > 1) return t
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_CHAR
+            return read(b).trim()
+        }
         override fun close() = api.recycle()
     }
 
     fun photos(c: Context, list: List<Uri>, say: (String) -> Unit): String = Reader(c, say).use { r ->
         list.mapIndexed { i, u -> say(step(i, list.size)); flow(r.read(Make.bitmap(c, u, 3000f))) }.joinToString("\n\n").trim()
+    }
+
+    /** Таблицы со снимков: каждый снимок отдельно, ячейка → текст. */
+    fun tables(c: Context, list: List<Uri>, say: (String) -> Unit): List<Map<Pair<Int, Int>, String>> = Reader(c, say).use { r ->
+        list.mapIndexed { i, u ->
+            say("Ищем таблицу"); val b = Make.bitmap(c, u, 2600f); val g = grid(b); val w = b.width; val h = b.height; b.recycle()
+            val cells = g.cells.filter { !g.blank(it) }; val out = LinkedHashMap<Pair<Int, Int>, String>()
+            cells.forEachIndexed { n, x ->
+                say((if (list.size > 1) "Снимок ${i + 1} из ${list.size}. " else "") + "Читаем ячейку ${n + 1} из ${cells.size}")
+                val p = crop(g, w, h, x); val t = r.cell(p, g.lines(x)).lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"); p.recycle()
+                if (t.isNotEmpty()) out.merge(x.row to x.col, t) { a, z -> "$a $z" }
+            }
+            out
+        }
     }
 
     /** Если в PDF уже есть текст, берём его. Распознаём только страницы-картинки. */
@@ -71,6 +92,24 @@ object Texts {
             }.joinToString("\n\n").trim()
         } }
     }
+
+    private const val LETTER = 24f
+    fun grid(b: Bitmap): Grid {
+        val w = b.width; val h = b.height; val g = ByteArray(w * h); val line = IntArray(w)
+        for (y in 0 until h) { b.getPixels(line, 0, w, 0, y, w, 1); for (x in 0 until w) { val c = line[x]; g[y * w + x] = (((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8).toByte() } }
+        return Grid(g, w, h)
+    }
+
+    /** Одна ячейка на белом поле: у самого края картинки распознаватель теряет буквы. */
+    fun crop(g: Grid, w: Int, h: Int, c: Cell): Bitmap {
+        val e = 6; val m = 24; val l = max(0, c.box.l - e); val t = max(0, c.box.t - e); val r = minOf(w - 1, c.box.r + e); val b = minOf(h - 1, c.box.b + e)
+        val o = Bitmap.createBitmap(r - l + 1 + 2 * m, b - t + 1 + 2 * m, Bitmap.Config.ARGB_8888); o.eraseColor(-1)
+        val row = IntArray(r - l + 1)
+        for (y in t..b) { for (x in l..r) { val v = g.clean[y * w + x].toInt() and 255; row[x - l] = -0x1000000 or (v * 0x10101) }; o.setPixels(row, 0, row.size, m, y - t + m, row.size, 1) }
+        val k = (LETTER / g.letter).coerceIn(1f, 3f) // мелкие цифры читаются увереннее, если увеличить
+        return if (k < 1.1f) o else Bitmap.createScaledBitmap(o, (o.width * k).toInt(), (o.height * k).toInt(), true)
+    }
+
     private fun step(i: Int, n: Int) = if (n == 1) "Читаем текст" else "Читаем страницу ${i + 1} из $n"
 
     /** На бумаге строка рвётся у края листа. Собираем такие строки обратно в абзац, а короткие (списки, адреса) оставляем. */

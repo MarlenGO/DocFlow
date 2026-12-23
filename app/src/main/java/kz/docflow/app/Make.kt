@@ -11,6 +11,10 @@ import android.os.Build
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import com.tom_roush.pdfbox.util.Matrix as PdfMatrix
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -96,6 +100,28 @@ object Make {
                 list.forEach { d -> addSource(c.contentResolver.openInputStream(Uri.parse(d.uri))!!.also { open += it }) }
             }.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
         } finally { open.forEach { runCatching { it.close() } } }
+    }
+
+    /** Кладёт подпись на страницу. Учитывает поворот и обрезку листа: место задано так, как его видно на экране. */
+    fun sign(c: Context, from: File, to: File, sig: Bitmap, s: Spot) {
+        PDFBoxResourceLoader.init(c)
+        PDDocument.load(from).use { d ->
+            val p = d.getPage(s.page); val b = p.cropBox; val turn = ((p.rotation % 360) + 360) % 360
+            val side = turn == 90 || turn == 270; val vw = if (side) b.height else b.width; val vh = if (side) b.width else b.height
+            val w = s.w * vw; val h = w * sig.height / sig.width; val x = s.x * vw; val y = vh - s.y * vh - h
+            val l = b.lowerLeftX; val t = b.lowerLeftY; val r = b.upperRightX; val u = b.upperRightY
+            PDPageContentStream(d, p, PDPageContentStream.AppendMode.APPEND, true, true).use { o ->
+                o.transform(when (turn) { 90 -> PdfMatrix(0f, 1f, -1f, 0f, r, t); 180 -> PdfMatrix(-1f, 0f, 0f, -1f, r, u); 270 -> PdfMatrix(0f, -1f, 1f, 0f, l, u); else -> PdfMatrix(1f, 0f, 0f, 1f, l, t) })
+                o.drawImage(LosslessFactory.createFromImage(d, sig), x, y, w, h)
+            }
+            d.save(to)
+        }
+    }
+
+    /** Временная копия без пароля, только для показа. */
+    fun unlock(c: Context, from: File, password: String, to: File) {
+        PDFBoxResourceLoader.init(c)
+        PDDocument.load(from, password).use { it.isAllSecurityToBeRemoved = true; it.save(to) }
     }
 
     private const val SIDE = 2200f

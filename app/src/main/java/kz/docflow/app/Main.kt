@@ -62,7 +62,8 @@ private val photo = Tool(Ic.image, "Фото в PDF", "Собрать снимк
 private val open = Tool(Ic.folder, "Открыть", "Выбрать файл в памяти или в облаке", true)
 private val id = Tool(Ic.id, "ID-карта", "Две стороны на одном листе", true)
 private val text = Tool(Ic.text, "Извлечь текст", "Снять бумагу и получить текст или Word", true)
-private val sign = Tool(Ic.sign, "Подписать", "Поставить подпись в PDF")
+private val sign = Tool(Ic.sign, "Подписать", "Поставить подпись в PDF", true)
+private val table = Tool(Ic.table, "Таблица в Excel", "Снять таблицу и получить файл Excel", true)
 private val merge = Tool(Ic.merge, "Объединить PDF", "Сложить несколько файлов в один", true)
 private val all = Tool(Ic.apps, "Все", "", true)
 
@@ -70,7 +71,7 @@ fun hasFiles(c: Context) = if (Build.VERSION.SDK_INT >= 30) Environment.isExtern
     else c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, onCard: () -> Unit, onPhotos: () -> Unit, onMerge: (List<Doc>) -> Unit, onText: () -> Unit, onSize: (Size) -> Unit, onRename: (Doc, String) -> Boolean, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
+fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc) -> Unit, onForget: (Doc) -> Unit, onPick: () -> Unit, onScan: () -> Unit, onCard: () -> Unit, onPhotos: () -> Unit, onMerge: (List<Doc>) -> Unit, onText: () -> Unit, onTable: () -> Unit, onSign: () -> Unit, onSize: (Size) -> Unit, onRename: (Doc, String) -> Boolean, say: (String) -> Unit, look: Look, update: Update, onUpdate: () -> Unit, onCheck: () -> Unit) {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
@@ -99,6 +100,8 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
             id -> onCard()
             photo -> onPhotos()
             text -> onText()
+            table -> onTable()
+            sign -> onSign()
             merge -> { picked = emptyList(); merging = true }
             pdf -> { filter = Kind.PDF; from = null; tab = 1 }
             all -> tab = 2
@@ -177,7 +180,7 @@ fun Main(docs: Docs, recents: List<Doc>, snack: SnackbarHostState, onOpen: (Doc)
                     Text("Инструменты", Modifier.padding(20.dp, 18.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
                     Sheet {
                         LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) {
-                            items(listOf(open, pdf, scan, photo, id, text, sign, merge)) { t ->
+                            items(listOf(open, pdf, scan, photo, id, text, table, sign, merge)) { t ->
                                 Row(Modifier.fillMaxWidth().clickable { use(t) }.padding(20.dp, 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                     Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(cs.surfaceVariant), Alignment.Center) { Icon(t.icon, null, tint = cs.primary) }
                                     Column(Modifier.weight(1f)) { Text(t.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); Text(t.about, fontSize = 14.sp, color = cs.onSurfaceVariant) }

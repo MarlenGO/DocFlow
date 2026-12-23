@@ -109,6 +109,8 @@ object Ic {
     val camera = icon("M4 8h4l2-3h4l2 3h4v11H4zM15.5 13a3.500 3.500 0 1 1-7 0a3.500 3.500 0 1 1 7 0")
     val more = icon("M12 5v.1M12 12v.1M12 19v.1")
     val back = icon("M15 5l-7 7 7 7")
+    val next = icon("M9 5l7 7-7 7")
+    val table = icon("M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14")
     val share = icon("M12 15V4M8 7l4-4 4 4M5 12v8h14v-8")
     val close = icon("M6 6l12 12M18 6L6 18")
     val settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M17 7a2 2 0 1 1-4 0a2 2 0 1 1 4 0M11 17a2 2 0 1 1-4 0a2 2 0 1 1 4 0")

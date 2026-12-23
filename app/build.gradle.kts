@@ -7,7 +7,7 @@ android {
     namespace = "kz.docflow.app"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
-    defaultConfig { applicationId = "kz.docflow.app"; minSdk = 26; targetSdk = 36; versionCode = 5; versionName = "0.5"
+    defaultConfig { applicationId = "kz.docflow.app"; minSdk = 26; targetSdk = 36; versionCode = 6; versionName = "0.6"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
     packaging { jniLibs.useLegacyPackaging = true }
     buildTypes { release { isMinifyEnabled = true; isShrinkResources = true

@@ -36,6 +36,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +72,7 @@ private class Editing {
 }
 
 @Composable
-fun Viewer(d: Doc, docs: Docs, draft: Boolean, onText: (Doc) -> Unit, onSaved: (Doc) -> Unit, close: () -> Unit) {
+fun Viewer(d: Doc, docs: Docs, draft: Boolean, onText: (File) -> Unit, onSign: (File) -> Unit, onSaved: (Doc) -> Unit, close: () -> Unit) {
     val file by produceState<Result<File>?>(null, d.uri) { value = withContext(Dispatchers.IO) { runCatching { docs.local(d, draft) } } }
     var note by remember { mutableStateOf(d.kind.title) }
     var target by remember { mutableStateOf(d) }
@@ -85,6 +88,15 @@ fun Viewer(d: Doc, docs: Docs, draft: Boolean, onText: (Doc) -> Unit, onSaved: (
     fun discard() { ed.drop(); scope.launch { withContext(Dispatchers.IO) { runCatching { docs.local(target) } }; ed.web?.reload() } }
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    // PDF с паролем: спрашиваем его и показываем временную копию. Сам файл остаётся защищённым.
+    var locked by remember { mutableStateOf(false) }
+    var free by remember { mutableStateOf<File?>(null) }
+    var wrong by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { free?.delete() } }
+    if (locked && free == null) PasswordDialog(wrong, close) { pass -> scope.launch {
+        val to = File(ctx.cacheDir, "unlocked.pdf")
+        withContext(Dispatchers.IO) { runCatching { Make.unlock(ctx, file!!.getOrThrow(), pass, to) } }.onSuccess { free = to }.onFailure { to.delete(); wrong = true }
+    } }
     fun say(t: String) = Toast.makeText(ctx, t, Toast.LENGTH_LONG).show()
     fun back() { when { ed.saving -> {}; ed.dirty -> ask = true; ed.on -> ed.stop(); else -> close() } }
     fun saved(b: ByteArray) { scope.launch {
@@ -113,7 +125,8 @@ fun Viewer(d: Doc, docs: Docs, draft: Boolean, onText: (Doc) -> Unit, onSaved: (
                 IconButton({ ed.js("DF.redo()") }) { Icon(Ic.redo, "Вернуть", tint = cs.onSurface) }
                 Button({ ed.save() }, Modifier.padding(horizontal = 6.dp).height(44.dp), enabled = ed.dirty && !ed.saving, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Сохранить", fontSize = 15.sp) }
             } else {
-                if (d.kind == Kind.PDF) IconButton({ onText(d) }) { Icon(Ic.text, "Извлечь текст", tint = cs.primary) }
+                if (d.kind == Kind.PDF) IconButton({ (free ?: file?.getOrNull())?.let(onText) }) { Icon(Ic.text, "Извлечь текст", tint = cs.primary) }
+                if (d.kind == Kind.PDF) IconButton({ if (locked) say("Этот PDF защищён паролем, подпись в него поставить нельзя") else file?.getOrNull()?.let(onSign) }) { Icon(Ic.sign, "Подписать", tint = cs.primary) }
                 if (ed.can) IconButton(ed::start) { Icon(Ic.edit, "Править", tint = cs.primary) }
                 IconButton({ file?.getOrNull()?.let { docs.share(it, d.kind) } }) { Icon(Ic.share, "Поделиться", tint = cs.onSurface) }
             }
@@ -123,11 +136,18 @@ fun Viewer(d: Doc, docs: Docs, draft: Boolean, onText: (Doc) -> Unit, onSaved: (
             when {
                 r == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 r.isFailure -> Problem("Файл не найден. Возможно, его удалили или перенесли.")
-                d.kind == Kind.PDF -> Pdf(r.getOrThrow()) { note = it }
+                d.kind == Kind.PDF -> Pdf(free ?: r.getOrThrow(), { locked = true }) { note = it }
                 else -> Office(r.getOrThrow(), d.kind, ed, ::saved, { b -> docs.keepDraft(target, b) }, ::say)
             }
         }
     }
+}
+
+@Composable
+private fun PasswordDialog(wrong: Boolean, close: () -> Unit, go: (String) -> Unit) {
+    var t by remember { mutableStateOf("") }
+    AlertDialog(close, { TextButton({ go(t) }, enabled = t.isNotEmpty()) { Text("Открыть") } }, dismissButton = { TextButton(close) { Text("Закрыть") } }, title = { Text("Файл защищён паролем") },
+        text = { OutlinedTextField(t, { t = it }, singleLine = true, label = { Text("Пароль") }, isError = wrong, supportingText = if (wrong) { { Text("Пароль не подошёл") } } else null, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)) })
 }
 
 @Composable
@@ -176,29 +196,37 @@ private fun Office(f: File, k: Kind, ed: Editing, saved: (ByteArray) -> Unit, dr
     }
 })
 
-private class PdfFile(f: File) {
+/** Страницы документа: отношение высоты к ширине и картинка нужной ширины. */
+internal interface Leaves { val ratio: List<Float>; suspend fun page(i: Int, w: Int): ImageBitmap?; fun closeLater() }
+
+internal class PdfFile(f: File) : Leaves {
     private val r = PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY))
     private val lock = Mutex()
     private var closed = false
-    val ratio: List<Float> = (0 until r.pageCount).map { i -> r.openPage(i).use { it.height.toFloat() / it.width } }
-    suspend fun page(i: Int, w: Int): ImageBitmap? = lock.withLock {
+    override val ratio: List<Float> = (0 until r.pageCount).map { i -> r.openPage(i).use { it.height.toFloat() / it.width } }
+    override suspend fun page(i: Int, w: Int): ImageBitmap? = lock.withLock {
         if (closed) return null
         r.openPage(i).use { p ->
             val b = Bitmap.createBitmap(w, (w * ratio[i]).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             b.eraseColor(android.graphics.Color.WHITE); p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); b.asImageBitmap()
         }
     }
+    override fun closeLater() { kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { close() } }
     suspend fun close() = lock.withLock { if (!closed) { closed = true; r.close() } }
 }
 
 @Composable
-private fun BoxScope.Pdf(f: File, note: (String) -> Unit) {
+private fun BoxScope.Pdf(f: File, onLock: () -> Unit, note: (String) -> Unit) {
     val pdf by produceState<Result<PdfFile>?>(null, f) {
         value = withContext(Dispatchers.IO) { runCatching { PdfFile(f) } }
         awaitDispose { value?.getOrNull()?.let { p -> kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { p.close() } } }
     }
     val r = pdf ?: return CircularProgressIndicator(Modifier.align(Alignment.Center))
-    r.exceptionOrNull()?.let { return Problem(if (it is SecurityException) "Файл защищён паролем. Пока DocFlow такие не открывает." else "Не удалось открыть PDF. Похоже, файл повреждён.") }
+    r.exceptionOrNull()?.let {
+        if (it !is SecurityException) return Problem("Не удалось открыть PDF. Похоже, файл повреждён.")
+        LaunchedEffect(Unit) { onLock() }
+        return Problem("Файл защищён паролем")
+    }
     val p = r.getOrThrow()
     val list = rememberLazyListState()
     val across = rememberScrollState()
